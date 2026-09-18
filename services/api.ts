@@ -77,9 +77,13 @@ export class ApiError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  const envBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
+  let envBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
   if (envBaseUrl) {
-    return envBaseUrl.replace(/\/+$/, '');
+    // Strip trailing slashes and normalize
+    envBaseUrl = envBaseUrl.replace(/\/+$/, '');
+    // If user provided /api/v1 in the base URL, strip it so it doesn't get doubled
+    envBaseUrl = envBaseUrl.replace(/\/api\/v1$/i, '');
+    return envBaseUrl;
   }
 
   // When testing on a physical device via Expo Go, dynamically detect Metro host IP
@@ -152,16 +156,19 @@ export async function apiFetch<T = any>(
   options: ApiRequestOptions = {}
 ): Promise<T> {
   const baseUrl = getApiBaseUrl();
-  let normalizedEndpoint = endpoint;
-  if (!normalizedEndpoint.startsWith('http://') && !normalizedEndpoint.startsWith('https://')) {
-    if (!normalizedEndpoint.startsWith('/api/v1') && !normalizedEndpoint.startsWith('api/v1')) {
-      normalizedEndpoint = `/api/v1${normalizedEndpoint.startsWith('/') ? '' : '/'}${normalizedEndpoint}`;
-    }
-  }
+  let url: string;
 
-  const url = normalizedEndpoint.startsWith('http://') || normalizedEndpoint.startsWith('https://')
-    ? normalizedEndpoint
-    : `${baseUrl}${normalizedEndpoint.startsWith('/') ? '' : '/'}${normalizedEndpoint}`;
+  if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
+    url = endpoint;
+  } else {
+    // Ensure endpoint has single leading slash
+    let cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+    // Ensure endpoint starts with /api/v1
+    if (!cleanEndpoint.toLowerCase().startsWith('/api/v1/')) {
+      cleanEndpoint = `/api/v1${cleanEndpoint}`;
+    }
+    url = `${baseUrl}${cleanEndpoint}`;
+  }
 
   const method = (options.method || 'GET').toUpperCase();
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
