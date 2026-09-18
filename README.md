@@ -48,3 +48,12 @@ Join our community of developers creating universal apps.
 
 - [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
 - [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+
+---
+
+## IPCC Environmental & Carbon Calculation
+
+All mobile audit metrics (Biomass, Carbon Stock, $CO_2$ Equivalent, Annual Sequestration, and $O_2$ Yield) follow the IPCC AFOLU guidelines and Chave et al. (2014) allometric equations:
+- **Comprehensive Documentation:** [IPCC_CALCULATION_METHODOLOGY.md](../IPCC_CALCULATION_METHODOLOGY.md)
+- **Mobile Calculation Service:** `services/ipccCalculator.ts`
+- **PDF Certification Generator:** `services/pdfGenerator.ts`
