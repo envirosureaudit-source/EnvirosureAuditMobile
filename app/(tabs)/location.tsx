@@ -1,8 +1,9 @@
 import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   Platform,
   Pressable,
@@ -11,6 +12,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  ToastAndroid,
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -19,6 +21,7 @@ import { AppHeader } from '@/components/app-header';
 import { api } from '@/services/api';
 import { AuthUser, resolveMediaUrl } from '@/services/auth';
 import { generateAndShareTreePdf } from '@/services/pdfGenerator';
+import { getCachedActiveProject, onActiveProjectChange } from '@/services/project';
 import { getAuthUser } from '@/services/storage';
 
 export interface LocationItem {
@@ -46,6 +49,68 @@ export default function LocationScreen() {
   const [loadingLocTrees, setLoadingLocTrees] = useState(false);
   const [generatingPdfId, setGeneratingPdfId] = useState<number | null>(null);
 
+  // Add Boundary Modal State for Users
+  const [boundaryModalVisible, setBoundaryModalVisible] = useState(false);
+  const [targetLocationForBoundary, setTargetLocationForBoundary] = useState<LocationItem | null>(null);
+  const [newBoundaryName, setNewBoundaryName] = useState('');
+  const [newBoundaryArea, setNewBoundaryArea] = useState('');
+  const [newBoundaryNotes, setNewBoundaryNotes] = useState('');
+  const [savingBoundary, setSavingBoundary] = useState(false);
+
+  const handleOpenAddBoundary = (loc?: LocationItem) => {
+    if (loc) {
+      setTargetLocationForBoundary(loc);
+    } else if (locations.length > 0) {
+      setTargetLocationForBoundary(locations[0]);
+    } else {
+      setTargetLocationForBoundary(null);
+    }
+    setNewBoundaryName('');
+    setNewBoundaryArea('');
+    setNewBoundaryNotes('');
+    setBoundaryModalVisible(true);
+  };
+
+  const handleSaveBoundary = async () => {
+    if (!targetLocationForBoundary) {
+      Alert.alert('Required', 'Please select a location first.');
+      return;
+    }
+    if (!newBoundaryName.trim()) {
+      Alert.alert('Required', 'Please enter a boundary name.');
+      return;
+    }
+    setSavingBoundary(true);
+    try {
+      const storedUser = await getAuthUser();
+      const currentUserId = (storedUser as any)?.id || user?.id;
+      await api.post('/setup/boundary', {
+        forestId: Number(targetLocationForBoundary.id),
+        name: newBoundaryName.trim(),
+        area: newBoundaryArea.trim() || null,
+        notes: newBoundaryNotes.trim() || null,
+        user_id: currentUserId,
+        userId: currentUserId,
+      });
+      if (Platform.OS === 'android') {
+        ToastAndroid.show('Boundary added successfully!', ToastAndroid.SHORT);
+      } else {
+        Alert.alert('Success', 'Boundary added successfully!');
+      }
+      setBoundaryModalVisible(false);
+      setTargetLocationForBoundary(null);
+      setNewBoundaryName('');
+      setNewBoundaryArea('');
+      setNewBoundaryNotes('');
+      await fetchLocations();
+    } catch (err: any) {
+      console.error('[Locations] Add boundary error:', err);
+      Alert.alert('Error', err?.message || 'Could not add boundary');
+    } finally {
+      setSavingBoundary(false);
+    }
+  };
+
   // Load user details
   useEffect(() => {
     async function loadUser() {
@@ -59,88 +124,45 @@ export default function LocationScreen() {
     loadUser();
   }, []);
 
-  // Fetch locations from backend API
+  // Fetch locations from backend API (filtered by active project matching frontend)
   const fetchLocations = useCallback(async () => {
     try {
-      // 1. Primary: fetch from /setup/forests
+      const storedUser = (await getAuthUser()) as AuthUser | null;
+      if (storedUser) {
+        setUser(storedUser);
+      }
+      const activeProjId =
+        storedUser?.active_project_id ||
+        user?.active_project_id ||
+        getCachedActiveProject()?.id;
+
+      const url = activeProjId ? `/setup/forests?projectId=${activeProjId}` : '/setup/forests';
+
+      // 1. Primary: fetch from /setup/forests?projectId=...
       let fetchedList: LocationItem[] = [];
       try {
-        const res = await api.get('/setup/forests');
+        const res = await api.get(url);
         const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-        if (rows.length > 0) {
-          fetchedList = rows.map((item: any) => ({
-            id: item.id,
-            name: item.name,
-            code: `LOC-${String(item.id).padStart(3, '0')}`,
-            type: item.type || 'Forest Zone',
-            projectName: item.project?.name || null,
-            status: item.status === 'active' ? 'Active' : 'Inactive',
-            boundaries: Array.isArray(item.boundaries) ? item.boundaries : [],
-            boundariesCount: Array.isArray(item.boundaries) ? item.boundaries.length : 0,
-            treesCount: 0,
-          }));
-        }
+        fetchedList = rows.map((item: any) => ({
+          id: item.id,
+          name: item.name,
+          code: `LOC-${String(item.id).padStart(3, '0')}`,
+          type: item.type || 'Forest Zone',
+          projectName: item.project?.name || null,
+          status: item.status === 'active' ? 'Active' : 'Inactive',
+          boundaries: Array.isArray(item.boundaries) ? item.boundaries : [],
+          boundariesCount: Array.isArray(item.boundaries) ? item.boundaries.length : 0,
+          treesCount: 0,
+        }));
       } catch (err) {
-        console.warn('[Locations] /setup/forests call error, falling back to hierarchy:', err);
-      }
-
-      // 2. Fallback: If empty, try /setup/tree hierarchy
-      if (fetchedList.length === 0) {
-        try {
-          const treeRes = await api.get('/setup/tree');
-          const projects = Array.isArray(treeRes?.data) ? treeRes.data : [];
-          const extracted: LocationItem[] = [];
-          for (const p of projects) {
-            if (Array.isArray(p.forests)) {
-              for (const f of p.forests) {
-                extracted.push({
-                  id: f.id,
-                  name: f.name,
-                  code: `LOC-${String(f.id).padStart(3, '0')}`,
-                  type: f.type || 'Forest Zone',
-                  projectName: p.name || null,
-                  status: f.status === 'active' ? 'Active' : 'Inactive',
-                  boundaries: Array.isArray(f.boundaries) ? f.boundaries : [],
-                  boundariesCount: Array.isArray(f.boundaries) ? f.boundaries.length : 0,
-                  treesCount: 0,
-                });
-              }
-            }
-          }
-          if (extracted.length > 0) {
-            fetchedList = extracted;
-          }
-        } catch (treeErr) {
-          console.warn('[Locations] /setup/tree fallback error:', treeErr);
-        }
-      }
-
-      // 3. Fallback: User profile me forests
-      if (fetchedList.length === 0) {
-        try {
-          const meRes = await api.get('/profile/me');
-          const myForests = meRes?.forests || meRes?.data?.forests || [];
-          if (Array.isArray(myForests) && myForests.length > 0) {
-            fetchedList = myForests.map((f: any) => ({
-              id: f.id,
-              name: f.name,
-              code: `LOC-${String(f.id).padStart(3, '0')}`,
-              type: 'Audit Zone',
-              projectName: null,
-              status: 'Active',
-              boundariesCount: 0,
-              treesCount: 0,
-            }));
-          }
-        } catch (meErr) {
-          console.warn('[Locations] /profile/me fallback error:', meErr);
-        }
+        console.warn('[Locations] /setup/forests call error:', err);
       }
 
       // Fetch user tree records to show live tree audit count per location
       let treeList: any[] = [];
       try {
-        const treeRes = await api.get('/tree/me?limit=200');
+        const treeUrl = activeProjId ? `/tree/me?limit=200&projectId=${activeProjId}` : '/tree/me?limit=200';
+        const treeRes = await api.get(treeUrl);
         treeList = Array.isArray(treeRes?.data) ? treeRes.data : Array.isArray(treeRes) ? treeRes : [];
       } catch (tErr) {
         console.warn('[Locations] Could not fetch tree records for counts:', tErr);
@@ -170,14 +192,37 @@ export default function LocationScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [user?.active_project_id]);
+
+  // Auto-fetch whenever the Location tab is focused (e.g. after adding location or returning to tab)
+  useFocusEffect(
+    useCallback(() => {
+      fetchLocations();
+    }, [fetchLocations])
+  );
+
+  // Listen for active project changes from SideDrawer
+  useEffect(() => {
+    const unsub = onActiveProjectChange((newProj) => {
+      if (newProj) {
+        setUser((prev) => (prev ? { ...prev, active_project_id: newProj.id, project_name: newProj.name } : prev));
+        fetchLocations();
+      }
+    });
+    return unsub;
+  }, [fetchLocations]);
 
   async function handleOpenLocationTrees(loc: LocationItem) {
     setSelectedLocForTrees(loc);
     setLocTreesModalVisible(true);
     setLoadingLocTrees(true);
     try {
-      const res = await api.get<{ status: boolean; data: any[] }>('/tree/me?limit=100');
+      const activeProjId =
+        user?.active_project_id ||
+        getCachedActiveProject()?.id ||
+        (await getAuthUser())?.active_project_id;
+      const url = activeProjId ? `/tree/me?limit=100&projectId=${activeProjId}` : '/tree/me?limit=100';
+      const res = await api.get<{ status: boolean; data: any[] }>(url);
       const allTrees = Array.isArray(res) ? res : res?.data || [];
       const locTarget = loc.name.toLowerCase().trim();
       const matched = allTrees.filter((t: any) => {
@@ -254,16 +299,29 @@ export default function LocationScreen() {
             </Text>
           </View>
 
-          {/* Top Add Location Button */}
-          <Pressable
-            style={({ pressed }) => [
-              styles.addLocationBtn,
-              pressed && styles.addLocationBtnPressed,
-            ]}
-            onPress={() => router.push('/(tabs)/add-location')}>
-            <MaterialIcons name="add-circle" size={18} color="#ffffff" />
-            <Text style={styles.addLocationBtnText}>Add Location</Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {/* Add Boundary Button for Users */}
+            <Pressable
+              style={({ pressed }) => [
+                styles.addBoundaryBtn,
+                pressed && styles.addBoundaryBtnPressed,
+              ]}
+              onPress={() => handleOpenAddBoundary()}>
+              <MaterialIcons name="layers" size={17} color="#2563eb" />
+              <Text style={styles.addBoundaryBtnText}>+ Boundary</Text>
+            </Pressable>
+
+            {/* Top Add Location Button */}
+            <Pressable
+              style={({ pressed }) => [
+                styles.addLocationBtn,
+                pressed && styles.addLocationBtnPressed,
+              ]}
+              onPress={() => router.push('/(tabs)/add-location')}>
+              <MaterialIcons name="add-circle" size={18} color="#ffffff" />
+              <Text style={styles.addLocationBtnText}>Add Location</Text>
+            </Pressable>
+          </View>
         </View>
 
         {/* Search Bar */}
@@ -422,6 +480,14 @@ export default function LocationScreen() {
                       </View>
 
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {/* + Plot Button for Users */}
+                        <Pressable
+                          style={styles.actionPillBoundary}
+                          onPress={() => handleOpenAddBoundary(loc)}>
+                          <MaterialIcons name="layers" size={13} color="#2563eb" />
+                          <Text style={styles.actionPillBoundaryText}>+ Plot</Text>
+                        </Pressable>
+
                         <Pressable
                           style={styles.actionPillTrees}
                           onPress={() => handleOpenLocationTrees(loc)}>
@@ -638,6 +704,131 @@ export default function LocationScreen() {
                 <Text style={styles.modalActionAddTreeText}>Audit Tree</Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ─── ADD BOUNDARY MODAL (For Users) ─── */}
+      <Modal
+        visible={boundaryModalVisible}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setBoundaryModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalBox, { backgroundColor: '#ffffff', width: '100%', maxHeight: '90%' }]}>
+            {/* Header */}
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderTitleBox}>
+                <View style={[styles.modalHeaderIcon, { backgroundColor: '#eff6ff' }]}>
+                  <MaterialIcons name="layers" size={22} color="#2563eb" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Add Boundary Plot</Text>
+                  <Text style={styles.modalSubtitle}>
+                    {targetLocationForBoundary
+                      ? `Attach to: ${targetLocationForBoundary.name}`
+                      : 'Create boundary under location'}
+                  </Text>
+                </View>
+              </View>
+              <Pressable
+                style={styles.modalCloseBtn}
+                onPress={() => setBoundaryModalVisible(false)}
+                hitSlop={8}>
+                <MaterialIcons name="close" size={22} color="#64748b" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={{ backgroundColor: '#ffffff' }}
+              contentContainerStyle={{ paddingBottom: 20 }}>
+              {/* Target Location Selector */}
+              <Text style={styles.fieldLabel}>Selected Location *</Text>
+              <View style={styles.locationSelectorWrap}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {locations.map((l) => {
+                    const isSelected = targetLocationForBoundary?.id === l.id;
+                    return (
+                      <Pressable
+                        key={String(l.id)}
+                        onPress={() => setTargetLocationForBoundary(l)}
+                        style={[
+                          styles.locationChip,
+                          isSelected && styles.locationChipSelected,
+                        ]}>
+                        <MaterialIcons
+                          name="place"
+                          size={14}
+                          color={isSelected ? '#ffffff' : '#1e7a4b'}
+                        />
+                        <Text
+                          style={[
+                            styles.locationChipText,
+                            isSelected && styles.locationChipTextSelected,
+                          ]}>
+                          {l.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {/* Boundary Name */}
+              <Text style={styles.fieldLabel}>Boundary Name *</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="e.g. Zone A, North Ridge Plot..."
+                placeholderTextColor="#94a3b8"
+                value={newBoundaryName}
+                onChangeText={setNewBoundaryName}
+              />
+
+              {/* Area */}
+              <Text style={styles.fieldLabel}>Area (Optional)</Text>
+              <TextInput
+                style={styles.formInput}
+                placeholder="e.g. 2.4 ha, 50 Acres..."
+                placeholderTextColor="#94a3b8"
+                value={newBoundaryArea}
+                onChangeText={setNewBoundaryArea}
+              />
+
+              {/* Notes */}
+              <Text style={styles.fieldLabel}>Notes (Optional)</Text>
+              <TextInput
+                style={[styles.formInput, { height: 70, textAlignVertical: 'top' }]}
+                placeholder="Landmarks, soil remarks, survey notes..."
+                placeholderTextColor="#94a3b8"
+                multiline
+                numberOfLines={3}
+                value={newBoundaryNotes}
+                onChangeText={setNewBoundaryNotes}
+              />
+
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 16, marginBottom: 20 }}>
+                <Pressable
+                  style={styles.modalCancelBtn}
+                  onPress={() => setBoundaryModalVisible(false)}
+                  disabled={savingBoundary}>
+                  <Text style={styles.modalCancelBtnText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.modalSaveBtn,
+                    (!newBoundaryName.trim() || savingBoundary) && { opacity: 0.6 },
+                  ]}
+                  onPress={handleSaveBoundary}
+                  disabled={!newBoundaryName.trim() || savingBoundary}>
+                  {savingBoundary ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={styles.modalSaveBtnText}>Save Boundary</Text>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1300,5 +1491,139 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 12.5,
     fontWeight: '700',
+  },
+
+  /* User Add Boundary Button */
+  addBoundaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  addBoundaryBtnPressed: {
+    opacity: 0.8,
+    backgroundColor: '#dbeafe',
+  },
+  addBoundaryBtnText: {
+    color: '#1d4ed8',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+
+  /* Card Action Pill Boundary */
+  actionPillBoundary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  actionPillBoundaryText: {
+    color: '#2563eb',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  /* Boundary Modal Form Styles */
+  modalCard: {
+    backgroundColor: '#ffffff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 18,
+    paddingHorizontal: 18,
+    overflow: 'hidden',
+  },
+  modalHeaderTitleBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  modalHeaderIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fieldLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 6,
+    marginTop: 10,
+  },
+  formInput: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
+    color: '#0f172a',
+  },
+  locationSelectorWrap: {
+    marginBottom: 4,
+  },
+  locationChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  locationChipSelected: {
+    backgroundColor: '#1e7a4b',
+    borderColor: '#1e7a4b',
+  },
+  locationChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  locationChipTextSelected: {
+    color: '#ffffff',
+  },
+  modalCancelBtn: {
+    flex: 1,
+    backgroundColor: '#f1f5f9',
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  modalSaveBtn: {
+    flex: 2,
+    backgroundColor: '#1e7a4b',
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSaveBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#ffffff',
   },
 });

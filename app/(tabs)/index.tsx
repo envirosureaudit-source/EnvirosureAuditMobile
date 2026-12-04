@@ -1,5 +1,4 @@
-import { Image } from 'expo-image';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -90,6 +89,8 @@ export default function DashboardScreen() {
       }
     } catch (err: any) {
       console.warn('[Dashboard] Failed to fetch workspace overview:', err?.message);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -109,6 +110,13 @@ export default function DashboardScreen() {
   useEffect(() => {
     loadInitialData();
   }, [loadInitialData]);
+
+  // Auto-refresh dashboard when tab is focused
+  useFocusEffect(
+    useCallback(() => {
+      fetchOverview();
+    }, [fetchOverview])
+  );
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);

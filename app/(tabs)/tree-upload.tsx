@@ -1,8 +1,8 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { Image } from 'expo-image';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,6 +24,13 @@ import { AppHeader } from '@/components/app-header';
 import { api } from '@/services/api';
 import { AuthUser } from '@/services/auth';
 import { calculateIpccImpact, IpccImpactResult } from '@/services/ipccCalculator';
+import {
+  ProjectItem,
+  loadUserProjects,
+  switchUserProject,
+  getCachedActiveProject,
+  onActiveProjectChange,
+} from '@/services/project';
 import { getAuthUser } from '@/services/storage';
 
 export interface TreeMasterItem {
@@ -35,6 +42,25 @@ export interface TreeMasterItem {
   benefits?: string | null;
   native_region?: string | null;
   description?: string | null;
+}
+
+export interface UploadLocationItem {
+  id: number;
+  name: string;
+  type?: string | null;
+  boundaries?: Array<{
+    id: number;
+    name: string;
+    area?: string | null;
+    notes?: string | null;
+  }>;
+}
+
+export interface UploadBoundaryItem {
+  id: number;
+  name: string;
+  area?: string | null;
+  notes?: string | null;
 }
 
 const TREE_CATEGORY_OPTIONS = ['Shade', 'Fruit', 'Timber', 'Ornamental', 'Medicinal', 'Mangrove'];
@@ -54,6 +80,22 @@ export default function TreeUploadScreen() {
   const [capturingLocation, setCapturingLocation] = useState(false);
   const [photoModalVisible, setPhotoModalVisible] = useState(false);
   const [forestSites, setForestSites] = useState<string[]>([]);
+
+  // ── Project Scope State (Matching Web Parity) ──
+  const [userProjects, setUserProjects] = useState<ProjectItem[]>([]);
+  const [selectedProject, setSelectedProject] = useState<ProjectItem | null>(null);
+  const [projectPickerVisible, setProjectPickerVisible] = useState(false);
+
+  // ── Location / Field Site State (Matching Web Parity) ──
+  const [locationsList, setLocationsList] = useState<UploadLocationItem[]>([]);
+  const [loadingLocations, setLoadingLocations] = useState(false);
+  const [selectedLocation, setSelectedLocation] = useState<UploadLocationItem | null>(null);
+  const [locationPickerVisible, setLocationPickerVisible] = useState(false);
+  const [locationSearchText, setLocationSearchText] = useState('');
+
+  // ── Boundary / Plot State (Matching Web Parity) ──
+  const [selectedBoundary, setSelectedBoundary] = useState<UploadBoundaryItem | null>(null);
+  const [boundaryPickerVisible, setBoundaryPickerVisible] = useState(false);
 
   // ── Master Tree Catalog State ──
   const [treeMasterList, setTreeMasterList] = useState<TreeMasterItem[]>([]);
@@ -85,28 +127,125 @@ export default function TreeUploadScreen() {
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
 
-  // Pre-fill location if passed via router params
-  useEffect(() => {
-    if (params?.location) {
-      setAddress(params.location);
+  // Boundary options for the selected location
+  const boundaryOptions: UploadBoundaryItem[] = useMemo(() => {
+    if (!selectedLocation || !Array.isArray(selectedLocation.boundaries)) {
+      return [];
     }
-  }, [params?.location]);
+    return selectedLocation.boundaries;
+  }, [selectedLocation]);
 
-  // Load registered field sites to allow quick selection
+  // Filtered locations for search modal
+  const filteredLocations = useMemo(() => {
+    const q = locationSearchText.toLowerCase().trim();
+    if (!q) return locationsList;
+    return locationsList.filter((l) => l.name.toLowerCase().includes(q));
+  }, [locationsList, locationSearchText]);
+
+  // Load locations from API scoped to active project
+  const loadForests = useCallback(async (overrideProjId?: number) => {
+    try {
+      setLoadingLocations(true);
+      const storedUser = await getAuthUser();
+      const activeProjId =
+        overrideProjId ||
+        selectedProject?.id ||
+        (storedUser as any)?.active_project_id ||
+        getCachedActiveProject()?.id;
+      const url = activeProjId
+        ? `/setup/forests?projectId=${activeProjId}`
+        : '/setup/forests';
+      const res = await api.get(url);
+      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setLocationsList(rows);
+      setForestSites(rows.map((f: any) => f.name).filter(Boolean));
+    } catch (err) {
+      console.warn('[TreeUpload] loadForests error:', err);
+      setLocationsList([]);
+      setForestSites([]);
+    } finally {
+      setLoadingLocations(false);
+    }
+  }, [selectedProject?.id]);
+
+  // Load user projects
+  const loadProjects = useCallback(async () => {
+    try {
+      const { activeProject, projects } = await loadUserProjects();
+      setUserProjects(projects);
+      if (activeProject) {
+        setSelectedProject(activeProject);
+        await loadForests(activeProject.id);
+      } else {
+        await loadForests();
+      }
+    } catch (err) {
+      console.warn('[TreeUpload] loadProjects error:', err);
+    }
+  }, [loadForests]);
+
+  // Auto-reload projects, forests, and fetch live GPS on screen focus
+  useFocusEffect(
+    useCallback(() => {
+      loadProjects();
+      fetchLiveLocation(true);
+    }, [loadProjects])
+  );
+
+  // Listen for project switch from side drawer
   useEffect(() => {
-    async function loadForests() {
-      try {
-        const res = await api.get('/setup/forests');
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-        if (rows.length > 0) {
-          setForestSites(rows.map((f: any) => f.name).filter(Boolean));
-        }
-      } catch (err) {
-        console.warn('[TreeUpload] loadForests error:', err);
+    const unsub = onActiveProjectChange((newProj) => {
+      if (newProj) {
+        setSelectedProject(newProj);
+        setSelectedLocation(null);
+        setSelectedBoundary(null);
+        loadForests(newProj.id);
+      }
+    });
+    return unsub;
+  }, [loadForests]);
+
+  // Pre-fill location if passed via router params (e.g. from location audit button)
+  useEffect(() => {
+    if (params?.location && locationsList.length > 0) {
+      const target = String(params.location).toLowerCase().trim();
+      const matched = locationsList.find(
+        (l) => l.name.toLowerCase().trim() === target
+      );
+      if (matched) {
+        setSelectedLocation(matched);
+        setAddress(matched.name);
+      } else {
+        setAddress(String(params.location));
       }
     }
-    loadForests();
-  }, []);
+  }, [params?.location, locationsList]);
+
+  // Switch project handler
+  async function handleSelectProject(proj: ProjectItem) {
+    setSelectedProject(proj);
+    setProjectPickerVisible(false);
+    setSelectedLocation(null);
+    setSelectedBoundary(null);
+    await switchUserProject(proj.id);
+    await loadForests(proj.id);
+  }
+
+  // Select location handler
+  function handleSelectLocation(loc: UploadLocationItem) {
+    setSelectedLocation(loc);
+    setLocationPickerVisible(false);
+    setSelectedBoundary(null);
+    if (!address.trim() || locationsList.some((l) => l.name === address.trim())) {
+      setAddress(loc.name);
+    }
+  }
+
+  // Select boundary handler
+  function handleSelectBoundary(b: UploadBoundaryItem | null) {
+    setSelectedBoundary(b);
+    setBoundaryPickerVisible(false);
+  }
 
   useEffect(() => {
     async function loadUser() {
@@ -156,16 +295,22 @@ export default function TreeUploadScreen() {
     setTreeSearchText('');
   }
 
-  // ── Real Live GPS Location Capture ──
-  async function fetchLiveLocation(): Promise<{ latitude: number; longitude: number; addressText?: string } | null> {
+  // ── Real Live GPS Location Capture (Auto-captured without asking) ──
+  async function fetchLiveLocation(isSilent = false): Promise<{ latitude: number; longitude: number; addressText?: string } | null> {
     try {
       setCapturingLocation(true);
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      let { status } = await Location.getForegroundPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert(
-          'Location Permission Needed',
-          'GPS location access was not granted. You can still enter coordinates manually if desired.'
-        );
+        const req = await Location.requestForegroundPermissionsAsync();
+        status = req.status;
+      }
+      if (status !== 'granted') {
+        if (!isSilent) {
+          Alert.alert(
+            'Location Permission Needed',
+            'GPS location access is needed to automatically geo-tag the tree.'
+          );
+        }
         return null;
       }
 
@@ -189,30 +334,33 @@ export default function TreeUploadScreen() {
         if (reverse && reverse[0]) {
           const r = reverse[0];
           const parts = [
-            r.street,
             r.name,
-            r.district || r.subregion,
+            r.street,
+            r.subregion || r.district,
             r.city,
-            r.postalCode,
             r.region,
-          ].filter(Boolean);
-          addressText = parts.join(', ');
-          if (addressText && !address.trim()) {
-            setAddress(addressText);
+            r.postalCode,
+          ].filter((p) => p && typeof p === 'string' && p.trim().length > 0);
+          const uniqueParts = parts.filter((item, pos, arr) => !pos || item !== arr[pos - 1]);
+          addressText = uniqueParts.join(', ');
+          if (addressText) {
+            setAddress((prev) => (!prev.trim() ? addressText : prev));
           }
         }
       } catch (revErr) {
         console.warn('[TreeUpload] Reverse geocoding optional notice:', revErr);
       }
 
-      if (Platform.OS === 'android') {
+      if (!isSilent && Platform.OS === 'android') {
         ToastAndroid.show(`GPS Tagged: ${latStr}, ${lonStr}`, ToastAndroid.SHORT);
       }
 
       return { latitude: loc.coords.latitude, longitude: loc.coords.longitude, addressText };
     } catch (err: any) {
       console.warn('[TreeUpload] GPS location fetch error:', err);
-      Alert.alert('GPS Error', err?.message || 'Could not fetch device GPS position.');
+      if (!isSilent) {
+        Alert.alert('GPS Error', err?.message || 'Could not fetch device GPS position.');
+      }
       return null;
     } finally {
       setCapturingLocation(false);
@@ -220,7 +368,7 @@ export default function TreeUploadScreen() {
   }
 
   async function handleCaptureLocation() {
-    await fetchLiveLocation();
+    await fetchLiveLocation(false);
   }
 
   // ── Live Camera Capture with Auto-GPS tagging ──
@@ -307,10 +455,13 @@ export default function TreeUploadScreen() {
     setTreeDensity('');
     setLatitude('');
     setLongitude('');
+    setSelectedLocation(null);
+    setSelectedBoundary(null);
     setTreePhotoUri(null);
     setHasPhoto(false);
     setGpsLocked(false);
     setImpactResult(null);
+    fetchLiveLocation(true);
   }
 
   function handleCalculateImpact() {
@@ -381,6 +532,29 @@ export default function TreeUploadScreen() {
       formData.append('ownerName', user?.name || user?.email || 'Field Auditor');
       formData.append('ownerEmail', user?.email || '');
 
+      const storedUser = await getAuthUser();
+      const activeProjId =
+        selectedProject?.id ||
+        user?.active_project_id ||
+        (storedUser as any)?.active_project_id ||
+        getCachedActiveProject()?.id;
+      if (activeProjId) {
+        formData.append('projectId', String(activeProjId));
+      }
+
+      if (selectedLocation?.id) {
+        formData.append('forestId', String(selectedLocation.id));
+        formData.append('location', selectedLocation.name);
+      } else if (address.trim()) {
+        formData.append('location', address.trim());
+      }
+
+      if (selectedBoundary?.id) {
+        formData.append('boundaryId', String(selectedBoundary.id));
+        formData.append('boundary', selectedBoundary.name);
+        formData.append('plot', selectedBoundary.name);
+      }
+
       // Attach captured tree image if present
       if (treePhotoUri) {
         const filename = treePhotoUri.split('/').pop() || `tree_${Date.now()}.jpg`;
@@ -436,6 +610,35 @@ export default function TreeUploadScreen() {
       <AppHeader activeScreen="tree_upload" user={user} />
 
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+
+        {/* ═════════════════════════════════════════════════════
+            TARGET PROJECT SCOPE BANNER (Matching Web Parity)
+        ═════════════════════════════════════════════════════ */}
+        <View style={styles.projectBannerCard}>
+          <View style={styles.projectBannerLeft}>
+            <View style={styles.projectBannerIconBox}>
+              <MaterialIcons name="folder-shared" size={22} color="#15803d" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.projectBannerEyebrow}>TARGET PROJECT SCOPE</Text>
+              <Text style={styles.projectBannerTitle} numberOfLines={1}>
+                {selectedProject?.name || 'All Assigned Projects'}
+              </Text>
+              <Text style={styles.projectBannerSub}>
+                {locationsList.length} {locationsList.length === 1 ? 'location available' : 'locations available'}
+              </Text>
+            </View>
+          </View>
+
+          {userProjects.length > 1 ? (
+            <Pressable
+              style={styles.switchProjectBtn}
+              onPress={() => setProjectPickerVisible(true)}>
+              <Text style={styles.switchProjectBtnText}>Switch</Text>
+              <MaterialIcons name="swap-horiz" size={16} color="#15803d" />
+            </Pressable>
+          ) : null}
+        </View>
 
         {/* ═══════════════════════════════
             LEFT CARD — Tree Details
@@ -594,52 +797,81 @@ export default function TreeUploadScreen() {
             </View>
           </View>
 
-          {/* Address & Quick Site Picker */}
+          {/* Location / Field Site (Matching Web Parity) */}
           <View style={styles.fieldBlock}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <Text style={styles.label}>Address / Field Site</Text>
-              {address ? (
-                <Pressable onPress={() => setAddress('')}>
-                  <Text style={{ fontSize: 11, color: '#dc2626', fontWeight: '600' }}>Clear</Text>
+            <View style={styles.fieldHeaderRow}>
+              <Text style={styles.label}>
+                Location / Field Site <Text style={{ color: '#ef4444' }}>*</Text>
+              </Text>
+              {selectedLocation ? (
+                <Pressable
+                  onPress={() => {
+                    setSelectedLocation(null);
+                    setSelectedBoundary(null);
+                  }}>
+                  <Text style={styles.clearBtnText}>Clear</Text>
                 </Pressable>
               ) : null}
             </View>
 
-            {forestSites.length > 0 ? (
-              <View style={{ marginBottom: 8 }}>
-                <Text style={{ fontSize: 10.5, color: '#64748b', marginBottom: 5, fontWeight: '600' }}>
-                  Quick Select Field Site:
-                </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                  {forestSites.map((site) => {
-                    const isSelected = address.toLowerCase().includes(site.toLowerCase());
+            <Pressable
+              style={[
+                styles.selectBox,
+                !selectedLocation && { borderColor: '#cbd5e1' },
+              ]}
+              onPress={() => {
+                setLocationSearchText('');
+                setLocationPickerVisible(true);
+              }}>
+              {selectedLocation ? (
+                <View style={styles.selectedTreeRow}>
+                  <MaterialIcons name="place" size={18} color="#15803d" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.selectedTreeText}>{selectedLocation.name}</Text>
+                    {selectedLocation.boundaries && selectedLocation.boundaries.length > 0 ? (
+                      <Text style={styles.selectedTreeSciText}>
+                        {selectedLocation.boundaries.length} {selectedLocation.boundaries.length === 1 ? 'plot available' : 'plots available'}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.placeholderRow}>
+                  <MaterialIcons name="add-location-alt" size={18} color="#94a3b8" />
+                  <Text style={styles.placeholderText}>
+                    {loadingLocations ? 'Loading sites...' : 'Select registered location / site'}
+                  </Text>
+                </View>
+              )}
+              <MaterialIcons name="keyboard-arrow-down" size={20} color="#64748b" />
+            </Pressable>
+
+            {/* Quick Field Sites Chips */}
+            {locationsList.length > 0 ? (
+              <View style={{ marginTop: 8 }}>
+                <Text style={styles.quickSelectLabel}>Quick Select Field Site:</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingTop: 4 }}>
+                  {locationsList.map((loc) => {
+                    const isSelected = selectedLocation?.id === loc.id;
                     return (
                       <Pressable
-                        key={site}
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 4,
-                          backgroundColor: isSelected ? '#166534' : '#f0fdf4',
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 14,
-                          borderWidth: 1,
-                          borderColor: isSelected ? '#166534' : '#bbf7d0',
-                        }}
-                        onPress={() => setAddress(site)}>
+                        key={loc.id}
+                        style={[
+                          styles.quickChip,
+                          isSelected && styles.quickChipActive,
+                        ]}
+                        onPress={() => handleSelectLocation(loc)}>
                         <MaterialIcons
                           name="place"
-                          size={12}
-                          color={isSelected ? '#ffffff' : '#166534'}
+                          size={13}
+                          color={isSelected ? '#ffffff' : '#15803d'}
                         />
                         <Text
-                          style={{
-                            fontSize: 11,
-                            fontWeight: '600',
-                            color: isSelected ? '#ffffff' : '#166534',
-                          }}>
-                          {site}
+                          style={[
+                            styles.quickChipText,
+                            isSelected && styles.quickChipTextActive,
+                          ]}>
+                          {loc.name}
                         </Text>
                       </Pressable>
                     );
@@ -647,13 +879,103 @@ export default function TreeUploadScreen() {
                 </ScrollView>
               </View>
             ) : null}
+          </View>
+
+          {/* Boundary / Plot (Matching Web Parity) */}
+          <View style={styles.fieldBlock}>
+            <View style={styles.fieldHeaderRow}>
+              <Text style={styles.label}>Boundary / Plot</Text>
+              {selectedBoundary ? (
+                <Pressable onPress={() => setSelectedBoundary(null)}>
+                  <Text style={styles.clearBtnText}>Clear</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <Pressable
+              style={[
+                styles.selectBox,
+                !selectedLocation && { backgroundColor: '#f8fafc', opacity: 0.7 },
+              ]}
+              disabled={!selectedLocation}
+              onPress={() => setBoundaryPickerVisible(true)}>
+              {selectedBoundary ? (
+                <View style={styles.selectedTreeRow}>
+                  <MaterialIcons name="layers" size={18} color="#2563eb" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.selectedTreeText}>{selectedBoundary.name}</Text>
+                    {selectedBoundary.area ? (
+                      <Text style={styles.selectedTreeSciText}>Area: {selectedBoundary.area}</Text>
+                    ) : null}
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.placeholderRow}>
+                  <MaterialIcons name="layers" size={18} color="#94a3b8" />
+                  <Text style={styles.placeholderText}>
+                    {!selectedLocation
+                      ? 'Select a location first'
+                      : boundaryOptions.length === 0
+                      ? 'No boundaries in this location'
+                      : 'Select boundary / plot'}
+                  </Text>
+                </View>
+              )}
+              <MaterialIcons name="keyboard-arrow-down" size={20} color="#64748b" />
+            </Pressable>
+
+            {/* Quick Boundary Chips */}
+            {boundaryOptions.length > 0 ? (
+              <View style={{ marginTop: 8 }}>
+                <Text style={styles.quickSelectLabel}>Available Plots in this Site:</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingTop: 4 }}>
+                  {boundaryOptions.map((b) => {
+                    const isSelected = selectedBoundary?.id === b.id;
+                    return (
+                      <Pressable
+                        key={b.id}
+                        style={[
+                          styles.quickChipBoundary,
+                          isSelected && styles.quickChipBoundaryActive,
+                        ]}
+                        onPress={() => handleSelectBoundary(b)}>
+                        <MaterialIcons
+                          name="layers"
+                          size={12}
+                          color={isSelected ? '#ffffff' : '#2563eb'}
+                        />
+                        <Text
+                          style={[
+                            styles.quickChipBoundaryText,
+                            isSelected && styles.quickChipBoundaryTextActive,
+                          ]}>
+                          {b.name}{b.area ? ` (${b.area})` : ''}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
+          </View>
+
+          {/* Street Address / Landmark Notes */}
+          <View style={styles.fieldBlock}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <Text style={styles.label}>Street Address / Landmark Notes</Text>
+              {address ? (
+                <Pressable onPress={() => setAddress('')}>
+                  <Text style={{ fontSize: 11, color: '#dc2626', fontWeight: '600' }}>Clear</Text>
+                </Pressable>
+              ) : null}
+            </View>
 
             <TextInput
               style={[styles.input, styles.textArea]}
-              placeholder="Street, neighbourhood, city or selected field site"
+              placeholder="Street, landmark, or specific tree spot details"
               placeholderTextColor="#94a3b8"
               multiline
-              numberOfLines={3}
+              numberOfLines={2}
               value={address}
               onChangeText={setAddress}
               textAlignVertical="top"
@@ -724,36 +1046,46 @@ export default function TreeUploadScreen() {
             </View>
           </View>
 
-          {/* Latitude + Longitude */}
+          {/* Latitude + Longitude (Locked / Non-editable) */}
           <View style={styles.row}>
             <View style={[styles.fieldBlock, styles.flex1]}>
-              <Text style={styles.label}>Latitude</Text>
+              <View style={styles.lockedHeaderRow}>
+                <Text style={styles.label}>Latitude</Text>
+                <View style={styles.lockedBadge}>
+                  <MaterialIcons name="lock" size={10} color="#15803d" />
+                  <Text style={styles.lockedBadgeText}>Auto GPS</Text>
+                </View>
+              </View>
               <TextInput
-                style={styles.input}
-                placeholder="19.0760"
+                style={[styles.input, styles.lockedInput]}
+                placeholder={capturingLocation ? "Acquiring GPS..." : "Auto-detecting..."}
                 placeholderTextColor="#94a3b8"
-                keyboardType="numeric"
+                editable={false}
                 value={latitude}
-                onChangeText={setLatitude}
               />
             </View>
             <View style={[styles.fieldBlock, styles.flex1]}>
-              <Text style={styles.label}>Longitude</Text>
+              <View style={styles.lockedHeaderRow}>
+                <Text style={styles.label}>Longitude</Text>
+                <View style={styles.lockedBadge}>
+                  <MaterialIcons name="lock" size={10} color="#15803d" />
+                  <Text style={styles.lockedBadgeText}>Auto GPS</Text>
+                </View>
+              </View>
               <TextInput
-                style={styles.input}
-                placeholder="72.8777"
+                style={[styles.input, styles.lockedInput]}
+                placeholder={capturingLocation ? "Acquiring GPS..." : "Auto-detecting..."}
                 placeholderTextColor="#94a3b8"
-                keyboardType="numeric"
+                editable={false}
                 value={longitude}
-                onChangeText={setLongitude}
               />
             </View>
           </View>
 
-          {/* GPS Capture Button */}
+          {/* GPS Capture / Refresh Button */}
           <Pressable
             style={[styles.gpsBtn, capturingLocation && { opacity: 0.7 }]}
-            onPress={handleCaptureLocation}
+            onPress={() => fetchLiveLocation(false)}
             disabled={capturingLocation}>
             {capturingLocation ? (
               <ActivityIndicator color={gpsLocked ? '#ffffff' : '#1e7a4b'} size="small" />
@@ -768,8 +1100,8 @@ export default function TreeUploadScreen() {
               {capturingLocation
                 ? 'Acquiring Live GPS Position...'
                 : gpsLocked
-                ? `GPS Locked: ${latitude}, ${longitude}`
-                : 'Capture Live GPS Location'}
+                ? `GPS Auto-Locked (${latitude}, ${longitude}) • Tap to Refresh`
+                : 'Auto-detecting GPS (Tap to Retry)'}
             </Text>
           </Pressable>
 
@@ -994,6 +1326,265 @@ export default function TreeUploadScreen() {
                       </View>
                       {isSelected ? (
                         <MaterialIcons name="check-circle" size={20} color="#1e7a4b" />
+                      ) : (
+                        <MaterialIcons name="chevron-right" size={18} color="#cbd5e1" />
+                      )}
+                    </Pressable>
+                  );
+                }}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ═══════════════════════════════
+          PROJECT SELECTOR MODAL
+      ═══════════════════════════════ */}
+      <Modal
+        visible={projectPickerVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setProjectPickerVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Select Target Project</Text>
+                <Text style={styles.modalSub}>Scope your tree audit to an assigned project</Text>
+              </View>
+              <Pressable
+                onPress={() => setProjectPickerVisible(false)}
+                style={styles.modalCloseBtn}>
+                <MaterialIcons name="close" size={22} color="#64748b" />
+              </Pressable>
+            </View>
+
+            <FlatList
+              data={userProjects}
+              keyExtractor={(item) => String(item.id)}
+              showsVerticalScrollIndicator={false}
+              style={styles.modalList}
+              renderItem={({ item }) => {
+                const isSelected = selectedProject?.id === item.id;
+                return (
+                  <Pressable
+                    style={[
+                      styles.treeItemRow,
+                      isSelected && styles.treeItemRowSelected,
+                    ]}
+                    onPress={() => handleSelectProject(item)}>
+                    <View style={styles.treeItemIconCircle}>
+                      <MaterialIcons name="folder-shared" size={20} color="#15803d" />
+                    </View>
+                    <View style={styles.treeItemTextCol}>
+                      <Text style={styles.treeItemName}>{item.name}</Text>
+                      {item.description ? (
+                        <Text style={styles.treeItemScientific} numberOfLines={1}>
+                          {item.description}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {isSelected ? (
+                      <MaterialIcons name="check-circle" size={20} color="#15803d" />
+                    ) : (
+                      <MaterialIcons name="chevron-right" size={18} color="#cbd5e1" />
+                    )}
+                  </Pressable>
+                );
+              }}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* ═══════════════════════════════
+          LOCATION SELECTOR MODAL
+      ═══════════════════════════════ */}
+      <Modal
+        visible={locationPickerVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setLocationPickerVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Select Field Site / Location</Text>
+                <Text style={styles.modalSub}>
+                  {selectedProject ? `Sites in ${selectedProject.name}` : 'Registered audit zones'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setLocationPickerVisible(false)}
+                style={styles.modalCloseBtn}>
+                <MaterialIcons name="close" size={22} color="#64748b" />
+              </Pressable>
+            </View>
+
+            {/* Location Search Input */}
+            <View style={styles.modalSearchBox}>
+              <MaterialIcons name="search" size={20} color="#94a3b8" />
+              <TextInput
+                style={styles.modalSearchInput}
+                placeholder="Search registered location sites..."
+                placeholderTextColor="#94a3b8"
+                value={locationSearchText}
+                onChangeText={setLocationSearchText}
+              />
+              {locationSearchText ? (
+                <Pressable onPress={() => setLocationSearchText('')}>
+                  <MaterialIcons name="close" size={18} color="#94a3b8" />
+                </Pressable>
+              ) : null}
+            </View>
+
+            {loadingLocations ? (
+              <View style={styles.modalLoadingBox}>
+                <ActivityIndicator size="small" color="#1e7a4b" />
+                <Text style={styles.modalLoadingText}>Loading locations...</Text>
+              </View>
+            ) : filteredLocations.length === 0 ? (
+              <View style={styles.modalEmptyBox}>
+                <MaterialIcons name="place" size={36} color="#cbd5e1" />
+                <Text style={styles.modalEmptyText}>
+                  {locationSearchText
+                    ? `No locations found matching "${locationSearchText}"`
+                    : 'No locations found in this project. Please add one from the Locations tab.'}
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={filteredLocations}
+                keyExtractor={(item) => String(item.id)}
+                showsVerticalScrollIndicator={false}
+                style={styles.modalList}
+                renderItem={({ item }) => {
+                  const isSelected = selectedLocation?.id === item.id;
+                  const bCount = Array.isArray(item.boundaries) ? item.boundaries.length : 0;
+                  return (
+                    <Pressable
+                      style={[
+                        styles.treeItemRow,
+                        isSelected && styles.treeItemRowSelected,
+                      ]}
+                      onPress={() => handleSelectLocation(item)}>
+                      <View style={styles.treeItemIconCircle}>
+                        <MaterialIcons name="place" size={20} color="#15803d" />
+                      </View>
+                      <View style={styles.treeItemTextCol}>
+                        <View style={styles.treeItemTopRow}>
+                          <Text style={styles.treeItemName}>{item.name}</Text>
+                          <View style={styles.treeItemCatBadge}>
+                            <Text style={styles.treeItemCatText}>
+                              {bCount} {bCount === 1 ? 'plot' : 'plots'}
+                            </Text>
+                          </View>
+                        </View>
+                        {item.type ? (
+                          <Text style={styles.treeItemScientific}>Type: {item.type}</Text>
+                        ) : null}
+                      </View>
+                      {isSelected ? (
+                        <MaterialIcons name="check-circle" size={20} color="#15803d" />
+                      ) : (
+                        <MaterialIcons name="chevron-right" size={18} color="#cbd5e1" />
+                      )}
+                    </Pressable>
+                  );
+                }}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ═══════════════════════════════
+          BOUNDARY / PLOT SELECTOR MODAL
+      ═══════════════════════════════ */}
+      <Modal
+        visible={boundaryPickerVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setBoundaryPickerVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Select Boundary / Plot</Text>
+                <Text style={styles.modalSub}>
+                  {selectedLocation ? `Plots in ${selectedLocation.name}` : 'Select a plot'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setBoundaryPickerVisible(false)}
+                style={styles.modalCloseBtn}>
+                <MaterialIcons name="close" size={22} color="#64748b" />
+              </Pressable>
+            </View>
+
+            {boundaryOptions.length === 0 ? (
+              <View style={styles.modalEmptyBox}>
+                <MaterialIcons name="layers" size={36} color="#cbd5e1" />
+                <Text style={styles.modalEmptyText}>
+                  No boundaries registered for this location yet. You can still save the tree with the location name.
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={boundaryOptions}
+                keyExtractor={(item) => String(item.id)}
+                showsVerticalScrollIndicator={false}
+                style={styles.modalList}
+                ListHeaderComponent={
+                  <Pressable
+                    style={[
+                      styles.treeItemRow,
+                      !selectedBoundary && styles.treeItemRowSelected,
+                      { marginBottom: 8, borderColor: '#e2e8f0' },
+                    ]}
+                    onPress={() => handleSelectBoundary(null)}>
+                    <View style={[styles.treeItemIconCircle, { backgroundColor: '#f1f5f9' }]}>
+                      <MaterialIcons name="check" size={18} color="#64748b" />
+                    </View>
+                    <View style={styles.treeItemTextCol}>
+                      <Text style={styles.treeItemName}>Whole Location (No Specific Plot)</Text>
+                      <Text style={styles.treeItemScientific}>Associate tree with the general site</Text>
+                    </View>
+                    {!selectedBoundary ? (
+                      <MaterialIcons name="check-circle" size={20} color="#15803d" />
+                    ) : null}
+                  </Pressable>
+                }
+                renderItem={({ item }) => {
+                  const isSelected = selectedBoundary?.id === item.id;
+                  return (
+                    <Pressable
+                      style={[
+                        styles.treeItemRow,
+                        isSelected && styles.treeItemRowSelected,
+                      ]}
+                      onPress={() => handleSelectBoundary(item)}>
+                      <View style={[styles.treeItemIconCircle, { backgroundColor: '#eff6ff' }]}>
+                        <MaterialIcons name="layers" size={18} color="#2563eb" />
+                      </View>
+                      <View style={styles.treeItemTextCol}>
+                        <View style={styles.treeItemTopRow}>
+                          <Text style={styles.treeItemName}>{item.name}</Text>
+                          {item.area ? (
+                            <View style={[styles.treeItemCatBadge, { backgroundColor: '#dbeafe' }]}>
+                              <Text style={[styles.treeItemCatText, { color: '#1d4ed8' }]}>
+                                {item.area}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        {item.notes ? (
+                          <Text style={styles.treeItemScientific}>{item.notes}</Text>
+                        ) : null}
+                      </View>
+                      {isSelected ? (
+                        <MaterialIcons name="check-circle" size={20} color="#2563eb" />
                       ) : (
                         <MaterialIcons name="chevron-right" size={18} color="#cbd5e1" />
                       )}
@@ -1882,5 +2473,166 @@ const styles = StyleSheet.create({
     color: '#64748b',
     fontStyle: 'italic',
     textAlign: 'center',
+  },
+
+  // ── Project Scope Banner ──
+  projectBannerCard: {
+    backgroundColor: '#f0fdf4',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    padding: 12,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  projectBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  projectBannerIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#dcfce7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  projectBannerEyebrow: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#15803d',
+    letterSpacing: 0.8,
+  },
+  projectBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginTop: 1,
+  },
+  projectBannerSub: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 1,
+  },
+  switchProjectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+  },
+  switchProjectBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#15803d',
+  },
+
+  // ── Quick Select Chips & Field Headers ──
+  fieldHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  clearBtnText: {
+    fontSize: 11,
+    color: '#dc2626',
+    fontWeight: '600',
+  },
+  placeholderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
+  placeholderText: {
+    fontSize: 13,
+    color: '#94a3b8',
+  },
+  quickSelectLabel: {
+    fontSize: 10.5,
+    color: '#64748b',
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#f0fdf4',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+  },
+  quickChipActive: {
+    backgroundColor: '#166534',
+    borderColor: '#166534',
+  },
+  quickChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#166534',
+  },
+  quickChipTextActive: {
+    color: '#ffffff',
+  },
+  quickChipBoundary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  quickChipBoundaryActive: {
+    backgroundColor: '#2563eb',
+    borderColor: '#2563eb',
+  },
+  quickChipBoundaryText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#2563eb',
+  },
+  quickChipBoundaryTextActive: {
+    color: '#ffffff',
+  },
+  lockedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  lockedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#dcfce7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  lockedBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: '#15803d',
+  },
+  lockedInput: {
+    backgroundColor: '#f1f5f9',
+    borderColor: '#cbd5e1',
+    color: '#334155',
+    fontWeight: '600',
   },
 });

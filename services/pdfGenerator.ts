@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Alert, Platform } from 'react-native';
 import { calculateIpccImpact } from './ipccCalculator';
 import { ENVIROSURE_LOGO_BASE64 } from './logoBase64';
@@ -533,28 +534,49 @@ export async function generateAndShareTreePdf(record: MobileTreeRecordForPdf): P
 </html>
     `;
 
-    const { uri } = await Print.printToFileAsync({
+    const safeFilename = `${reportId}-${record.tree_name.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+    const { uri, base64 } = await Print.printToFileAsync({
       html: htmlContent,
-      base64: false,
+      base64: true,
     });
 
     if (Platform.OS === 'web') {
       // In web, trigger browser download
       const link = document.createElement('a');
       link.href = uri;
-      link.download = `${reportId}-${record.tree_name.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+      link.download = safeFilename;
       link.click();
     } else {
+      let finalUri = uri;
+      const targetDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+      if (targetDir && base64) {
+        try {
+          const destUri = `${targetDir}${safeFilename}`;
+          await FileSystem.writeAsStringAsync(destUri, base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          finalUri = destUri;
+        } catch (copyErr) {
+          console.warn('[pdfGenerator] Fallback to original uri:', copyErr);
+        }
+      }
+
       // In native iOS / Android, open native share / save dialog
       const isAvailable = await Sharing.isAvailableAsync();
       if (isAvailable) {
-        await Sharing.shareAsync(uri, {
-          UTI: '.pdf',
-          mimeType: 'application/pdf',
-          dialogTitle: `Download ${record.tree_name} Audit Report`,
-        });
+        try {
+          await Sharing.shareAsync(finalUri, {
+            UTI: '.pdf',
+            mimeType: 'application/pdf',
+            dialogTitle: `Download ${record.tree_name} Audit Report`,
+          });
+        } catch (shareErr) {
+          console.warn('[pdfGenerator] Sharing rejected, falling back to print dialog:', shareErr);
+          await Print.printAsync({ html: htmlContent });
+        }
       } else {
-        Alert.alert('PDF Saved', `Audit report has been created:\n${uri}`);
+        await Print.printAsync({ html: htmlContent });
       }
     }
 
@@ -1329,12 +1351,12 @@ export async function generateAndShareOverallProjectPdf(
 </html>
     `;
 
-    const { uri } = await Print.printToFileAsync({
-      html: htmlContent,
-      base64: false,
-    });
-
     const safeFilename = `${reportId}-Overall-Project-Report.pdf`;
+
+    const { uri, base64 } = await Print.printToFileAsync({
+      html: htmlContent,
+      base64: true,
+    });
 
     if (Platform.OS === 'web') {
       // Browser download
@@ -1343,16 +1365,35 @@ export async function generateAndShareOverallProjectPdf(
       link.download = safeFilename;
       link.click();
     } else {
+      let finalUri = uri;
+      const targetDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+      if (targetDir && base64) {
+        try {
+          const destUri = `${targetDir}${safeFilename}`;
+          await FileSystem.writeAsStringAsync(destUri, base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          finalUri = destUri;
+        } catch (copyErr) {
+          console.warn('[pdfGenerator] Fallback to original uri:', copyErr);
+        }
+      }
+
       // Native iOS / Android share dialog
       const isAvailable = await Sharing.isAvailableAsync();
       if (isAvailable) {
-        await Sharing.shareAsync(uri, {
-          UTI: '.pdf',
-          mimeType: 'application/pdf',
-          dialogTitle: `Download Overall Project Environmental Report (${reportId})`,
-        });
+        try {
+          await Sharing.shareAsync(finalUri, {
+            UTI: '.pdf',
+            mimeType: 'application/pdf',
+            dialogTitle: `Download Overall Project Environmental Report (${reportId})`,
+          });
+        } catch (shareErr) {
+          console.warn('[pdfGenerator] Sharing rejected, falling back to print dialog:', shareErr);
+          await Print.printAsync({ html: htmlContent });
+        }
       } else {
-        Alert.alert('PDF Report Created', `Project audit report has been saved:\n${uri}`);
+        await Print.printAsync({ html: htmlContent });
       }
     }
 

@@ -325,10 +325,96 @@ export const api = {
   delete: <T = any>(endpoint: string, options?: ApiRequestOptions) =>
     apiFetch<T>(endpoint, { ...options, method: 'DELETE' }),
 
-  upload: <T = any>(endpoint: string, formData: FormData, options?: ApiRequestOptions) =>
-    apiFetch<T>(endpoint, {
-      ...options,
-      method: options?.method || 'POST',
-      body: formData,
-    }),
+  upload: <T = any>(endpoint: string, formData: FormData, options?: ApiRequestOptions): Promise<T> => {
+    const baseUrl = getApiBaseUrl();
+    let url: string;
+
+    if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
+      url = endpoint;
+    } else {
+      let cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+      if (!cleanEndpoint.toLowerCase().startsWith('/api/v1/')) {
+        cleanEndpoint = `/api/v1${cleanEndpoint}`;
+      }
+      url = `${baseUrl}${cleanEndpoint}`;
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(options?.headers as Record<string, string>),
+    };
+
+    return new Promise<T>(async (resolve, reject) => {
+      if (!options?.skipAuth && !headers.Authorization && !headers.authorization) {
+        try {
+          const token = await getAuthToken();
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+        } catch {
+          // Ignore token read error
+        }
+      }
+
+      console.log(`\n🌐 ================== [GLOBAL API UPLOAD (XHR)] ==================`);
+      console.log(`[${options?.method || 'POST'}] ${url}`);
+      if (headers.Authorization) {
+        console.log(`Auth: Bearer ******`);
+      }
+      console.log(`=================================================================\n`);
+
+      const startTime = Date.now();
+      const xhr = new XMLHttpRequest();
+      xhr.open(options?.method || 'POST', url);
+
+      // Set headers (do NOT set Content-Type header so XMLHttpRequest sets the multipart boundary automatically)
+      for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() !== 'content-type') {
+          xhr.setRequestHeader(key, value);
+        }
+      }
+
+      xhr.onload = () => {
+        const elapsed = Date.now() - startTime;
+        console.log(`\n📥 ================== [GLOBAL API UPLOAD RESPONSE] ==================`);
+        console.log(`[STATUS] ${xhr.status} (${elapsed}ms)`);
+        console.log(`[URL] ${url}`);
+
+        let responseBody: any = null;
+        try {
+          responseBody = JSON.parse(xhr.responseText);
+        } catch {
+          responseBody = xhr.responseText;
+        }
+
+        console.log(
+          `Response Body:`,
+          typeof responseBody === 'object' ? JSON.stringify(maskSensitiveData(responseBody), null, 2) : responseBody
+        );
+        console.log(`====================================================================\n`);
+
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(responseBody as T);
+        } else {
+          const message = responseBody?.message || `Upload failed with status ${xhr.status}`;
+          reject(new ApiError(message, xhr.status, responseBody));
+        }
+      };
+
+      xhr.onerror = (e) => {
+        const elapsed = Date.now() - startTime;
+        console.error(`\n❌ ================== [GLOBAL API UPLOAD NETWORK ERROR] ==================`);
+        console.error(`[POST] ${url} (${elapsed}ms)`);
+        console.error(`Base URL: ${baseUrl}`);
+        console.error(`=========================================================================\n`);
+        reject(new ApiError(`Cannot connect to server (${baseUrl}). Check if backend is running.`, 0, e));
+      };
+
+      xhr.ontimeout = () => {
+        reject(new ApiError(`Upload request timed out (${baseUrl})`, 0));
+      };
+
+      xhr.send(formData as any);
+    });
+  },
 };

@@ -19,6 +19,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AuthRequestError, registerUser } from '@/services/auth';
+import { fetchPublicProjects, ProjectItem } from '@/services/project';
 import { getAuthToken, saveAuthToken, saveAuthUser } from '@/services/storage';
 
 export default function RegisterPage() {
@@ -32,6 +33,12 @@ export default function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(true);
 
+  // Project Selection for Enterprise Registration
+  const [projectList, setProjectList] = useState<ProjectItem[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -40,6 +47,25 @@ export default function RegisterPage() {
   const emailInputRef = useRef<TextInput>(null);
   const passwordInputRef = useRef<TextInput>(null);
   const confirmPasswordInputRef = useRef<TextInput>(null);
+
+  // Load available public projects on mount
+  useEffect(() => {
+    async function loadProjects() {
+      setLoadingProjects(true);
+      try {
+        const list = await fetchPublicProjects();
+        setProjectList(list);
+        if (list.length > 0) {
+          setSelectedProjectId(list[0].id);
+        }
+      } catch (err) {
+        console.warn('[Register UI] Failed to load projects:', err);
+      } finally {
+        setLoadingProjects(false);
+      }
+    }
+    loadProjects();
+  }, []);
 
   // Auto-redirect if already authenticated
   useEffect(() => {
@@ -167,12 +193,17 @@ export default function RegisterPage() {
       return;
     }
 
+    if (!selectedProjectId) {
+      setErrorMessage('Please select a project to proceed.');
+      return;
+    }
+
     if (!agreedToTerms) {
       setErrorMessage('Please agree to the Terms & Privacy Policy to continue.');
       return;
     }
 
-    console.log(`[Register UI] Submitting registration for: "${trimmedEmail}"`);
+    console.log(`[Register UI] Submitting registration for: "${trimmedEmail}" with project: ${selectedProjectId}`);
     setIsSubmitting(true);
     setErrorMessage('');
 
@@ -181,6 +212,7 @@ export default function RegisterPage() {
         fullName: trimmedName,
         email: trimmedEmail,
         password,
+        projectId: selectedProjectId,
       });
 
       if (result.token) {
@@ -313,6 +345,85 @@ export default function RegisterPage() {
                 onSubmitEditing={() => passwordInputRef.current?.focus?.()}
                 blurOnSubmit={false}
               />
+            </View>
+
+            {/* Select Project Dropdown / Pill */}
+            <View style={{ marginBottom: 2 }}>
+              <Pressable
+                style={[
+                  styles.pillInputWrapper,
+                  projectDropdownOpen && { borderColor: '#1e7a4b', backgroundColor: '#f0fdf4' },
+                ]}
+                onPress={() => setProjectDropdownOpen(!projectDropdownOpen)}>
+                <MaterialIcons
+                  name="domain"
+                  size={20}
+                  color={selectedProjectId ? '#1e7a4b' : '#64748b'}
+                  style={styles.leadingIcon}
+                />
+                <Text
+                  style={[
+                    styles.textInput,
+                    {
+                      textAlignVertical: 'center',
+                      lineHeight: Platform.OS === 'android' ? 48 : 20,
+                      paddingTop: Platform.OS === 'ios' ? 14 : 0,
+                    },
+                    !selectedProjectId && { color: '#94a3b8' },
+                  ]}
+                  numberOfLines={1}>
+                  {loadingProjects
+                    ? 'Loading available projects...'
+                    : projectList.find((p) => p.id === selectedProjectId)?.name || 'Select Project *'}
+                </Text>
+                <MaterialIcons
+                  name={projectDropdownOpen ? 'expand-less' : 'expand-more'}
+                  size={22}
+                  color="#64748b"
+                  style={{ marginRight: 4 }}
+                />
+              </Pressable>
+
+              {projectDropdownOpen && (
+                <View style={styles.projectDropdownMenu}>
+                  {projectList.length === 0 ? (
+                    <Text style={styles.projectDropdownEmpty}>
+                      {loadingProjects ? 'Fetching projects...' : 'No active projects found.'}
+                    </Text>
+                  ) : (
+                    projectList.map((p) => {
+                      const isSel = p.id === selectedProjectId;
+                      return (
+                        <Pressable
+                          key={String(p.id)}
+                          onPress={() => {
+                            setSelectedProjectId(p.id);
+                            setProjectDropdownOpen(false);
+                          }}
+                          style={[
+                            styles.projectDropdownItem,
+                            isSel && styles.projectDropdownItemActive,
+                          ]}>
+                          <MaterialIcons
+                            name="folder-shared"
+                            size={16}
+                            color={isSel ? '#1e7a4b' : '#64748b'}
+                          />
+                          <Text
+                            style={[
+                              styles.projectDropdownItemText,
+                              isSel && styles.projectDropdownItemTextActive,
+                            ]}
+                            numberOfLines={1}>
+                            {p.name}
+                          </Text>
+                          {isSel && <MaterialIcons name="check" size={16} color="#1e7a4b" />}
+                        </Pressable>
+                      );
+                    })
+                  )}
+                </View>
+              )}
             </View>
 
             {/* Password Pill Input with Eye Toggle */}
@@ -594,6 +705,48 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  projectDropdownMenu: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#bbf7d0',
+    marginTop: -4,
+    marginBottom: 10,
+    padding: 6,
+    gap: 4,
+    shadowColor: '#0f172a',
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  projectDropdownEmpty: {
+    fontSize: 12,
+    color: '#94a3b8',
+    padding: 10,
+    textAlign: 'center',
+  },
+  projectDropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  projectDropdownItemActive: {
+    backgroundColor: '#f0fdf4',
+  },
+  projectDropdownItemText: {
+    fontSize: 13,
+    color: '#334155',
+    fontWeight: '600',
+    flex: 1,
+  },
+  projectDropdownItemTextActive: {
+    color: '#1e7a4b',
+    fontWeight: '700',
   },
   checkboxRow: {
     flexDirection: 'row',

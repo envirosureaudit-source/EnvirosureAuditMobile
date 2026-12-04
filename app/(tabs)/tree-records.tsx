@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -22,6 +22,7 @@ import { AppHeader } from '@/components/app-header';
 import { api } from '@/services/api';
 import { AuthUser, resolveMediaUrl } from '@/services/auth';
 import { generateAndShareOverallProjectPdf, generateAndShareTreePdf } from '@/services/pdfGenerator';
+import { getCachedActiveProject, onActiveProjectChange } from '@/services/project';
 import { getAuthUser } from '@/services/storage';
 
 export interface MobileTreeRecord {
@@ -89,26 +90,47 @@ export default function TreeRecordsScreen() {
     loadUser();
   }, []);
 
-  // Fetch registered forest sites from backend to provide comprehensive location chips
-  useEffect(() => {
-    async function loadForests() {
-      try {
-        const res = await api.get('/setup/forests');
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-        if (rows.length > 0) {
-          setForestSites(rows.map((f: any) => f.name).filter(Boolean));
-        }
-      } catch (err) {
-        console.warn('[TreeRecords] fetchForests error:', err);
+  // Fetch registered forest sites from backend to provide comprehensive location chips (filtered by active project)
+  async function loadForests() {
+    try {
+      const storedUser = await getAuthUser();
+      const activeProjId =
+        storedUser?.active_project_id || getCachedActiveProject()?.id;
+      const url = activeProjId
+        ? `/setup/forests?projectId=${activeProjId}`
+        : '/setup/forests';
+      const res = await api.get(url);
+      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      if (rows.length > 0) {
+        setForestSites(rows.map((f: any) => f.name).filter(Boolean));
+      } else {
+        setForestSites([]);
       }
+    } catch (err) {
+      console.warn('[TreeRecords] fetchForests error:', err);
     }
+  }
+
+  useEffect(() => {
     loadForests();
   }, []);
 
-  async function fetchRecords() {
+  // Listen for project switch from side drawer
+  useEffect(() => {
+    const unsub = onActiveProjectChange(() => {
+      loadForests();
+      fetchRecords();
+    });
+    return unsub;
+  }, []);
+
+  const fetchRecords = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await api.get<{ status: boolean; data: MobileTreeRecord[] }>('/tree/me?limit=100');
+      const storedUser = await getAuthUser();
+      const activeProjId = storedUser?.active_project_id || getCachedActiveProject()?.id;
+      const url = activeProjId ? `/tree/me?limit=100&projectId=${activeProjId}` : '/tree/me?limit=100';
+      const res = await api.get<{ status: boolean; data: MobileTreeRecord[] }>(url);
       const items = Array.isArray(res) ? res : res?.data || [];
       setRecords(items);
     } catch (err: any) {
@@ -117,11 +139,15 @@ export default function TreeRecordsScreen() {
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    fetchRecords();
   }, []);
+
+  // Auto-refresh tree records and forests whenever this tab is focused
+  useFocusEffect(
+    useCallback(() => {
+      loadForests();
+      fetchRecords();
+    }, [fetchRecords])
+  );
 
   async function onRefresh() {
     setRefreshing(true);

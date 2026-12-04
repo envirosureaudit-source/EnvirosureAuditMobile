@@ -1,46 +1,81 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
-
-# dependencies
+# Dependencies
 node_modules/
+.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
 
 # Expo
 .expo/
+.expo-shared/
 dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Generated native folders
+/ios
+/android
+
+# Native build artifacts & archives
+*.apk
+*.aab
+*.ipa
+*.zip
+*.tar.gz
+bugreport-*
+
+# Signing keys & certificates
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
+*.pem
 *.mobileprovision
 
 # Metro
 .metro-health-check*
 
-# debug
+# Environment variables
+.env
+.env.*
+!.env.example
+*.local
+
+# TypeScript & Caches
+*.tsbuildinfo
+.cache/
+.eslintcache
+
+# Logs
+logs/
+*.log
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+pnpm-debug.*
 
-# macOS
+# Testing & Coverage
+coverage/
+
+# Example / local AI folders
+app-example/
+.claude/
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
 .DS_Store
-*.pem
-
-# local env files
-.env
-.env*.local
-
-# typescript
-*.tsbuildinfo
-
-app-example
-
-# generated native folders
-/ios
-/android
-
-*.zip
+Thumbs.db
+Desktop.ini
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

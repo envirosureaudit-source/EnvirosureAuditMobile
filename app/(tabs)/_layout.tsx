@@ -14,7 +14,7 @@ function TabIcon({
 }: {
   name: React.ComponentProps<typeof MaterialIcons>['name'];
   focused: boolean;
-  color: string;
+  color: any;
 }) {
   return (
     <View style={[styles.iconBadge, focused && styles.iconBadgeActive]}>

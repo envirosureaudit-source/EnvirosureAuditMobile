@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
 import { api } from '@/services/api';
+import { getAuthUser } from '@/services/storage';
 
 interface ProjectOption {
   id: number;
@@ -41,6 +42,8 @@ export default function AddLocationScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
+  const [currentUser, setCurrentUser] = useState<any>(null);
+
   // Projects State
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
@@ -56,6 +59,7 @@ export default function AddLocationScreen() {
   const [boundarySearchText, setBoundarySearchText] = useState('');
 
   // Form Fields
+  const [boundaryChoice, setBoundaryChoice] = useState<'new' | 'existing' | 'none'>('new');
   const [locationName, setLocationName] = useState('');
   const [customBoundaryName, setCustomBoundaryName] = useState('');
   const [boundaryArea, setBoundaryArea] = useState('');
@@ -64,10 +68,37 @@ export default function AddLocationScreen() {
 
   const [submitting, setSubmitting] = useState(false);
 
-  // Load Projects from API
+  useEffect(() => {
+    getAuthUser().then((u) => {
+      if (u) setCurrentUser(u);
+    });
+  }, []);
+
+  // Load Projects from API (strictly user assigned projects from profile)
   const loadProjects = async () => {
     try {
       setLoadingProjects(true);
+      // 1. Primary: load user's assigned projects from /profile/me
+      const profile = await api.get('/profile/me');
+      const userProjects = profile?.projects || profile?.data?.projects || [];
+      if (Array.isArray(userProjects) && userProjects.length > 0) {
+        const mapped = userProjects.map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          status: p.status,
+        }));
+        setProjects(mapped);
+        const activeProjId = profile?.user?.active_project_id || profile?.data?.user?.active_project_id;
+        if (activeProjId && mapped.some((p: any) => p.id === activeProjId)) {
+          setSelectedProjectId(activeProjId);
+        } else if (!selectedProjectId) {
+          setSelectedProjectId(mapped[0].id);
+        }
+        return;
+      }
+
+      // 2. Fallback: check setup projects
       const res = await api.get('/setup/projects?limit=50');
       const rows = res?.data || (Array.isArray(res) ? res : []);
       if (Array.isArray(rows) && rows.length > 0) {
@@ -76,21 +107,6 @@ export default function AddLocationScreen() {
           name: p.name,
           description: p.description,
           status: p.status,
-        }));
-        setProjects(mapped);
-        if (!selectedProjectId) {
-          setSelectedProjectId(mapped[0].id);
-        }
-        return;
-      }
-
-      // Fallback: check profile me
-      const profile = await api.get('/profile/me');
-      const userProjects = profile?.projects || profile?.data?.projects || [];
-      if (Array.isArray(userProjects) && userProjects.length > 0) {
-        const mapped = userProjects.map((p: any) => ({
-          id: p.id,
-          name: p.name,
         }));
         setProjects(mapped);
         if (!selectedProjectId) {
@@ -209,14 +225,19 @@ export default function AddLocationScreen() {
       let effectiveBoundaryName = '';
       let effectiveBoundaryArea = boundaryArea.trim();
 
-      if (selectedBoundaryId === 'new') {
+      if (boundaryChoice === 'new' && customBoundaryName.trim()) {
         effectiveBoundaryName = customBoundaryName.trim();
-      } else if (selectedBoundary) {
+      } else if (boundaryChoice === 'existing' && selectedBoundary) {
         effectiveBoundaryName = selectedBoundary.name;
         if (!effectiveBoundaryArea && selectedBoundary.area) {
           effectiveBoundaryArea = selectedBoundary.area;
         }
+      } else if (customBoundaryName.trim()) {
+        effectiveBoundaryName = customBoundaryName.trim();
       }
+
+      const storedUser = await getAuthUser();
+      const currentUserId = (storedUser as any)?.id || currentUser?.id;
 
       const payload: {
         name: string;
@@ -225,13 +246,17 @@ export default function AddLocationScreen() {
         boundaryName?: string;
         boundaryArea?: string;
         boundaryNotes?: string;
+        user_id?: number;
+        userId?: number;
       } = {
         name: trimmedName,
         type: effectiveBoundaryName
           ? `Boundary: ${effectiveBoundaryName}`
           : cityOrArea.trim()
             ? `Zone - ${cityOrArea.trim()}`
-            : 'Urban Forest',
+            : 'Forest Zone',
+        user_id: currentUserId,
+        userId: currentUserId,
       };
 
       if (selectedProjectId) {
@@ -376,81 +401,121 @@ export default function AddLocationScreen() {
               </Pressable>
             </View>
 
-            {/* 3. Boundaries Select Field (Loaded from API: "boundaries": [...]) */}
+            {/* 3. Boundaries Section (Direct New Plot or Existing) */}
             <View style={styles.formGroup}>
               <View style={styles.labelRow}>
-                <Text style={styles.inputLabel}>Assign Boundary / Zone</Text>
-                <Text style={styles.optionalTag}>(From API boundaries)</Text>
+                <Text style={styles.inputLabel}>Initial Boundary Plot</Text>
+                <Text style={styles.optionalTag}>(Optional)</Text>
               </View>
 
-              <Pressable
-                style={({ pressed }) => [
-                  styles.selectField,
-                  pressed && styles.selectFieldPressed,
-                ]}
-                onPress={() => {
-                  setBoundarySearchText('');
-                  setBoundaryModalVisible(true);
-                }}>
-                <View style={styles.selectFieldLeft}>
-                  <View style={[styles.selectFieldIcon, { backgroundColor: '#eff6ff' }]}>
-                    <MaterialIcons name="layers" size={20} color="#2563eb" />
-                  </View>
-                  <View style={{ flex: 1 }}>
+              {/* Segmented Choice Buttons: New Plot | Existing | Skip */}
+              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                <Pressable
+                  onPress={() => setBoundaryChoice('new')}
+                  style={[
+                    styles.choiceTab,
+                    boundaryChoice === 'new' && styles.choiceTabActive,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.choiceTabText,
+                      boundaryChoice === 'new' && styles.choiceTabTextActive,
+                    ]}>
+                    + New Plot
+                  </Text>
+                </Pressable>
+
+                {boundaries.length > 0 && (
+                  <Pressable
+                    onPress={() => setBoundaryChoice('existing')}
+                    style={[
+                      styles.choiceTab,
+                      boundaryChoice === 'existing' && styles.choiceTabActive,
+                    ]}>
                     <Text
                       style={[
-                        styles.selectFieldValue,
-                        !selectedBoundary &&
-                          selectedBoundaryId !== 'new' &&
-                          styles.selectFieldPlaceholder,
-                      ]}
-                      numberOfLines={1}>
-                      {selectedBoundaryId === 'new'
-                        ? customBoundaryName.trim()
-                          ? `New: ${customBoundaryName.trim()}`
-                          : '+ Create New Boundary'
-                        : selectedBoundary
-                          ? selectedBoundary.name
-                          : 'Select a boundary / zone...'}
+                        styles.choiceTabText,
+                        boundaryChoice === 'existing' && styles.choiceTabTextActive,
+                      ]}>
+                      Existing ({boundaries.length})
                     </Text>
-                    <Text style={styles.selectFieldSub}>
-                      {selectedBoundaryId === 'new'
-                        ? 'Custom boundary will be created'
-                        : selectedBoundary
-                          ? `${selectedBoundary.area ? `Area: ${selectedBoundary.area} • ` : ''}${selectedBoundary.forest?.name || 'Assigned'}`
-                          : `${scopedBoundaries.length} boundaries available in API`}
-                    </Text>
-                  </View>
-                </View>
+                  </Pressable>
+                )}
 
-                <View style={styles.selectFieldRight}>
-                  {loadingBoundaries ? (
-                    <ActivityIndicator size="small" color="#2563eb" />
-                  ) : (
-                    <MaterialIcons name="arrow-drop-down" size={26} color="#64748b" />
-                  )}
-                </View>
-              </Pressable>
+                <Pressable
+                  onPress={() => setBoundaryChoice('none')}
+                  style={[
+                    styles.choiceTab,
+                    boundaryChoice === 'none' && styles.choiceTabActive,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.choiceTabText,
+                      boundaryChoice === 'none' && styles.choiceTabTextActive,
+                    ]}>
+                    Skip
+                  </Text>
+                </Pressable>
+              </View>
 
-              {/* If user picked "+ Create New Boundary", show inputs */}
-              {selectedBoundaryId === 'new' && (
+              {boundaryChoice === 'new' && (
                 <View style={styles.newBoundaryBox}>
-                  <Text style={styles.newBoundaryTitle}>New Boundary Details:</Text>
+                  <Text style={styles.fieldSubLabel}>Plot / Boundary Name</Text>
                   <TextInput
                     style={[styles.textInput, { marginBottom: 8 }]}
-                    placeholder="Enter Boundary Name (e.g. North Ridge Plot A)..."
+                    placeholder="e.g. North Plot / Zone A..."
                     placeholderTextColor="#94a3b8"
                     value={customBoundaryName}
                     onChangeText={setCustomBoundaryName}
                   />
+                  <Text style={styles.fieldSubLabel}>Plot Area (Optional)</Text>
                   <TextInput
                     style={styles.textInput}
-                    placeholder="Area (e.g. 50 Hectares, 1200 Acres)..."
+                    placeholder="e.g. 2.4 ha / 50 Acres..."
                     placeholderTextColor="#94a3b8"
                     value={boundaryArea}
                     onChangeText={setBoundaryArea}
                   />
                 </View>
+              )}
+
+              {boundaryChoice === 'existing' && (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.selectField,
+                    pressed && styles.selectFieldPressed,
+                  ]}
+                  onPress={() => {
+                    setBoundarySearchText('');
+                    setBoundaryModalVisible(true);
+                  }}>
+                  <View style={styles.selectFieldLeft}>
+                    <View style={[styles.selectFieldIcon, { backgroundColor: '#eff6ff' }]}>
+                      <MaterialIcons name="layers" size={20} color="#2563eb" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.selectFieldValue,
+                          !selectedBoundary && styles.selectFieldPlaceholder,
+                        ]}
+                        numberOfLines={1}>
+                        {selectedBoundary
+                          ? selectedBoundary.name
+                          : 'Select an existing boundary...'}
+                      </Text>
+                      <Text style={styles.selectFieldSub}>
+                        {selectedBoundary
+                          ? `${selectedBoundary.area ? `Area: ${selectedBoundary.area} • ` : ''}${selectedBoundary.forest?.name || 'Assigned'}`
+                          : `${scopedBoundaries.length} user boundaries available`}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.selectFieldRight}>
+                    <MaterialIcons name="arrow-drop-down" size={26} color="#64748b" />
+                  </View>
+                </Pressable>
               )}
             </View>
 
@@ -1236,5 +1301,33 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#1e7a4b',
+  },
+
+  /* Segmented Choice Tabs */
+  choiceTab: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  choiceTabActive: {
+    backgroundColor: '#1e7a4b',
+  },
+  choiceTabText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  choiceTabTextActive: {
+    color: '#ffffff',
+  },
+  fieldSubLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    marginBottom: 4,
   },
 });

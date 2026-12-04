@@ -32,6 +32,7 @@ export type RegisterPayload = {
   email: string;
   password: string;
   phone?: string;
+  projectId?: number;
 };
 
 /**

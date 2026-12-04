@@ -1,5 +1,5 @@
 import { Link } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 const principles = [
@@ -79,10 +79,16 @@ export default function AboutPage() {
                 <Text style={styles.secondaryButtonText}>View Services</Text>
               </Pressable>
             </Link>
+            <Pressable
+              style={styles.policyButton}
+              onPress={() => Linking.openURL('https://envirosureaudit.com/privacy-policy')}
+            >
+              <Text style={styles.policyButtonText}>Privacy Policy</Text>
+            </Pressable>
           </View>
 
           <Text style={styles.metaText}>Environmental Audits · Compliance · ESG</Text>
-          <Text style={styles.metaText}>info@envirosureaudits.com · +91 9873 067735</Text>
+          <Text style={styles.metaText}>info@envirosureaudit.com · +91 9873 067735</Text>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -138,5 +144,14 @@ const styles = StyleSheet.create({
   },
   primaryButtonText: { color: '#fff', fontWeight: '700' },
   secondaryButtonText: { color: '#17412d', fontWeight: '700' },
+  policyButton: {
+    borderRadius: 999,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#7ab8cc',
+    backgroundColor: '#f0f9ff',
+  },
+  policyButtonText: { color: '#0369a1', fontWeight: '700' },
   metaText: { color: '#5d7468', lineHeight: 22, fontSize: 14 },
 });

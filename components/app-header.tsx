@@ -107,6 +107,11 @@ export function AppHeader({
 
           {/* Brand Identity & Title matching Logo */}
           <View style={styles.brandContainer}>
+            <Image
+              source={require('@/assets/images/icon.png')}
+              style={styles.brandLogo}
+              contentFit="contain"
+            />
             <View style={styles.brandTextColumn}>
               <Text style={styles.brandTitleText}>
                 <Text style={styles.brandTitleEnviro}>{(title || '').toUpperCase()}</Text>
@@ -201,6 +206,11 @@ const styles = StyleSheet.create({
   brandContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+  },
+  brandLogo: {
+    width: 32,
+    height: 32,
   },
   brandTextColumn: {
     justifyContent: 'center',
